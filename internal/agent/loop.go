@@ -1,24 +1,39 @@
 package agent
 
 import (
+	"bytes"
 	"clicky/internal/llm"
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 )
 
-func (a *Agent) Run(ctx context.Context, task string) Outcome {
+// RunV2 is the bash loop: real chat history (mini-swe-agent style), tool
+// errors go back to the model instead of ending the run.
+func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 
-	maxSteps := 12
+	maxSteps := 50
 	if a.MaxSteps > 0 {
 		maxSteps = a.MaxSteps
 	}
 
-	observer := a.Observer
-	if observer == nil {
-		observer = FolderObserver{Root: "."}
-	}
+	tools := append(slices.Clone(a.Tools), finishTool{}, giveUpTool{})
+	system := getSystemPrompt()
+
+	var (
+		step       int
+		lastMillis int64
+		history    = []llm.Message{{Role: llm.RoleUser, Content: task}}
+		badReplies int // replies in a row with no usable tool call
+		saveFailed bool
+	)
+
+	// ---------- helpers ----------
 
 	report := func(s Snapshot) {
 		if a.OnStep != nil {
@@ -26,146 +41,240 @@ func (a *Agent) Run(ctx context.Context, task string) Outcome {
 		}
 	}
 
-	signer := a.Signer
-	if signer == nil {
-		signer = folderSigner{Root: "."}
+	// save writes the run so far to a.Trajectory (mini-swe-agent's save()).
+	// A failed save never stops the run; it is reported once.
+	save := func(out *Outcome) {
+		if a.Trajectory == "" {
+			return
+		}
+		if err := saveTrajectory(a.Trajectory, trajectory{
+			Task:     task,
+			Model:    a.Model.Name(),
+			System:   system,
+			Steps:    step,
+			Outcome:  out,
+			Messages: history,
+		}); err != nil && !saveFailed {
+			saveFailed = true
+			report(Snapshot{Step: step, Task: task, Note: "couldn't save trajectory: " + err.Error()})
+		}
 	}
 
-	tools := append(slices.Clone(a.Tools), finishTool{}, giveUpTool{})
-
-	// The engine that acts. Only action tools: finish and give_up are
-	// decisions, the loop handles them at steps 9 and 10.
-	executor := Executor{Tools: a.Tools, Signer: signer}
-	system := SystemPrompt(Rules)
-
-	var (
-		history    []entry
-		actions    int
-		step       int
-		lastMillis int64
-	)
-
-	// Single finish path: every exit builds the Outcome here and sends the
-	// final snapshot, so the two always agree.
+	// Single exit: every return builds the Outcome here, saves it and sends
+	// the final snapshot, so the three always agree.
 	finish := func(ok bool, reason Reason, message string) Outcome {
-		out := Outcome{OK: ok, Reason: reason, Message: message, Steps: actions}
+		out := Outcome{OK: ok, Reason: reason, Message: message, Steps: step}
+		save(&out)
 		report(Snapshot{Step: step, Task: task, Note: message, Finished: true, Millis: lastMillis})
 		return out
 	}
-
 	cancelled := func() Outcome { return finish(false, ReasonCancelled, "Stopped.") }
 
-	// MaxSteps + 1 passes: the extra pass lets the model see the result of
-	// the last action and still call finish.
+	// ---------- loop ----------
+
+	// maxSteps + 1: the extra pass lets the model see the last result and
+	// still call finish.
 	for range maxSteps + 1 {
-		step = len(history) + 1
+		save(nil) // everything up to the previous step
+		step++
 
-		// 1. Cancelled?
 		if ctx.Err() != nil {
 			return cancelled()
 		}
 
-		// 2. Observe the folder fresh.
-		observation, err := observer.Observe(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return cancelled()
-			}
-			return finish(false, ReasonObserveFailed, "Couldn't read the folder: "+err.Error())
-		}
-		if ctx.Err() != nil {
-			return cancelled()
-		}
+		// ---------- ask the model ----------
 
-		// 3. Build the one user message for this step.
-		prompt := buildStepPrompt(task, step, history, observation)
-
-		// 4. Snapshot: thinking.
 		report(Snapshot{Step: step, Task: task, Note: "thinking", Millis: lastMillis})
 
-		// 5. Call the model, no memory: system + one user message.
 		start := time.Now()
-		response, err := a.Model.Chat(ctx, llm.Request{
-			System:   system,
-			Messages: []llm.Message{{Role: llm.RoleUser, Content: prompt}},
-			Tools:    tools,
-			// Decide only: Chat returns the chosen call without running
-			// it. The executor acts at step 13.
+		resp, err := a.Model.Chat(ctx, llm.Request{
+			System:     system,
+			Messages:   history,
+			Tools:      tools,
 			DecideOnly: true,
 		})
 		lastMillis = time.Since(start).Milliseconds()
 
-		// 6. Call result.
 		if err != nil {
 			if ctx.Err() != nil {
 				return cancelled()
 			}
 			return finish(false, ReasonModelError, "The model call failed: "+err.Error())
 		}
-
-		// 7. Stop reason.
-		switch response.StopReason {
-		case "length":
-			return finish(false, ReasonTruncated, "The model's reply was cut off (too long).")
-		case "content_filter":
+		if resp.StopReason == "content_filter" {
 			return finish(false, ReasonFiltered, "The model's reply was blocked by a content filter.")
 		}
 
-		// 8. Exactly one tool call. Never guess.
-		calls := response.Message.ToolCalls
-		if len(calls) != 1 {
-			return finish(false, ReasonNoAction, fmt.Sprintf("The model returned %d tool calls; expected exactly one.", len(calls)))
-		}
-		call := calls[0]
+		reply := resp.Message
+		reply.Role = llm.RoleAssistant
+		truncated := resp.StopReason == "length"
 
-		// 9. finish, before the budget check so the extra pass can succeed.
-		if call.Name == finishToolName {
-			answer := stringArg(call.Input, "answer")
-			if answer == "" {
-				answer = "Done."
+		if thought := strings.TrimSpace(reply.Content); thought != "" {
+			report(Snapshot{Step: step, Task: task, Note: "thought: " + thought, Millis: lastMillis})
+		}
+
+		// ---------- bad reply: cut off, or no tool call ----------
+		// Like mini-swe-agent's format errors: tell the model what went
+		// wrong and let it try again, but stop after maxBadReplies in a row.
+
+		if truncated || len(reply.ToolCalls) == 0 {
+			badReplies++
+
+			var nudge string
+			if truncated {
+				// A cut-off tool call may have half its arguments: keep only
+				// the text, never run it.
+				reply.ToolCalls = nil
+				if reply.Content == "" {
+					reply.Content = "(reply cut off)"
+				}
+				nudge = "Your reply was cut off because it was too long. Be more concise: " +
+					"a short reasoning line, then the tool call. Write long files in smaller pieces."
+			} else {
+				nudge = "Your reply had no tool call. Every reply must call a tool: bash to work, " +
+					"finish when the task is done, give_up if it can't be done."
 			}
-			return finish(true, ReasonNone, answer)
-		}
+			history = append(history, reply, llm.Message{Role: llm.RoleUser, Content: nudge})
 
-		// 10. give_up.
-		if call.Name == giveUpToolName {
-			reason := stringArg(call.Input, "reason")
-			if reason == "" {
-				reason = "The model gave up without a reason."
+			if badReplies >= maxBadReplies {
+				if truncated {
+					return finish(false, ReasonTruncated, fmt.Sprintf("The model's reply was cut off %d times in a row.", badReplies))
+				}
+				return finish(false, ReasonNoAction, fmt.Sprintf("The model replied %d times in a row without calling a tool.", badReplies))
 			}
-			return finish(false, ReasonGaveUp, reason)
+			continue
 		}
+		badReplies = 0
 
-		// 11. Budget.
-		if actions >= maxSteps {
-			return finish(false, ReasonStepBudget, fmt.Sprintf("Stopped after %d actions without finishing.", actions))
+		// The model's turn goes into history BEFORE the tool results, so
+		// every result follows the call it answers.
+		history = append(history, reply)
+
+		// ---------- run the tools ----------
+
+		for _, call := range reply.ToolCalls {
+			switch call.Name {
+			case finishToolName:
+				answer := stringArg(call.Input, "answer")
+				if answer == "" {
+					answer = "Done."
+				}
+				return finish(true, ReasonNone, answer)
+
+			case giveUpToolName:
+				reason := stringArg(call.Input, "reason")
+				if reason == "" {
+					reason = "The model gave up without a reason."
+				}
+				return finish(false, ReasonGaveUp, reason)
+			}
+
+			if step > maxSteps {
+				return finish(false, ReasonStepBudget, fmt.Sprintf("Stopped after %d steps without finishing.", maxSteps))
+			}
+
+			action := describeCall(call)
+			report(Snapshot{Step: step, Task: task, Action: action, Note: "running " + action, Millis: lastMillis})
+
+			// RunTool finds the tool, runs it, turns an error into
+			// "error: ..." and sets ToolCallID. Unknown tool = an error the
+			// model can fix, not the end of the run.
+			result := llm.RunTool(ctx, tools, call)
+			if ctx.Err() != nil {
+				return cancelled()
+			}
+
+			history = append(history, result)
 		}
-
-		// 12. Snapshot: the action.
-		action := describeCall(call)
-		report(Snapshot{Step: step, Task: task, Action: action, Note: "running " + action, Millis: lastMillis})
-
-		// 13. Act. The loop decided; the executor acts. Ok or ONE reason.
-		res := executor.executeTool(ctx, actionRequest{Tool: call})
-		if res.Reason == ActionCancelled {
-			return cancelled()
-		}
-		// First failure ends the run: no retries, not recorded in history.
-		if !res.Ok {
-			return finish(false, ReasonActionFailed, fmt.Sprintf("%s failed (%s): %s", action, res.Reason, res.Response))
-		}
-		result := res.Response
-
-		// Cancel check after acting (TipTour checks here too).
-		if ctx.Err() != nil {
-			return cancelled()
-		}
-
-		// 14. Record and loop.
-		history = append(history, entry{Action: action, Result: result})
-		actions++
 	}
 
-	// Safety net: step 11 should have caught this.
-	return finish(false, ReasonStepBudget, fmt.Sprintf("Stopped after %d actions without finishing.", actions))
+	// Safety net: the budget check above should have caught this.
+	return finish(false, ReasonStepBudget, fmt.Sprintf("Stopped after %d steps without finishing.", maxSteps))
+}
+
+// maxBadReplies is mini-swe-agent's max_consecutive_format_errors.
+const maxBadReplies = 3
+
+// trajectory is what RunV2 writes to Agent.Trajectory after every step.
+// Outcome is nil until the run ends.
+type trajectory struct {
+	Task     string        `json:"task"`
+	Model    string        `json:"model"`
+	System   string        `json:"system"`
+	Steps    int           `json:"steps"`
+	Outcome  *Outcome      `json:"outcome"`
+	Messages []llm.Message `json:"messages"`
+}
+
+// saveTrajectory writes to a temp file and renames it, so a crash mid-write
+// never leaves a half-written trajectory.
+func saveTrajectory(path string, t trajectory) error {
+	data, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func getSystemPrompt() string {
+	var b strings.Builder
+
+	b.WriteString("You are a helpful assistant that can interact with a computer through a bash tool.\n\n")
+
+	b.WriteString("## Recommended workflow\n")
+	b.WriteString("1. Look around first: find and read the relevant files.\n")
+	b.WriteString("2. Make the change.\n")
+	b.WriteString("3. Check it worked: run it, read the result, fix what's wrong.\n")
+	b.WriteString("4. When the task is done, call `finish` with the answer for the user.\n")
+	b.WriteString("   If it can't be done, call `give_up` and explain why.\n\n")
+
+	b.WriteString("## Every reply\n")
+	b.WriteString("Start with one or two short sentences: what you are about to do and why. Then make your tool call(s).\n")
+	b.WriteString("Every reply must call at least one tool.\n\n")
+
+	b.WriteString("## Be efficient: few steps, a lot per step\n")
+	b.WriteString("Every step is a slow round trip, so do as much as you can in each one.\n")
+	b.WriteString("- Put several commands in ONE bash call. Chain them with `&&` (stop at the first failure)\n")
+	b.WriteString("  or `;` (run all of them, even if one fails).\n")
+	b.WriteString("- Label each part so you can tell the outputs apart:\n")
+	b.WriteString("  echo \"=== go.mod ===\" && cat go.mod && echo \"=== tools ===\" && ls internal/tools\n")
+	b.WriteString("- Read several files at once: `head -n 50 a.go b.go c.go`, not one file per step.\n")
+	b.WriteString("- Search the whole tree at once: `grep -rn \"Foo\" --include='*.go' .`, not file by file.\n")
+	b.WriteString("- Make several tool calls in the same reply when they don't depend on each other\n")
+	b.WriteString("  (e.g. read three unrelated files). Only wait for a result when the next command needs it.\n")
+	b.WriteString("- Batching makes output longer: keep it under the limit below with head, sed -n and grep -n.\n\n")
+
+	b.WriteString("## Command rules\n")
+	b.WriteString("- Commands already run in the working directory below. Use relative paths; don't `cd` unless you need another folder.\n")
+	b.WriteString("- Each command runs in a new subshell: `cd` and exported variables do not carry over.\n")
+	b.WriteString("  Chain them instead: `cd dir && make`.\n")
+	b.WriteString("- Commands time out after 30 seconds. Don't start servers or interactive programs (vim, less, python REPL).\n")
+	b.WriteString("- Output over 10,000 characters is cut to its first and last 5,000. Use grep, head, tail or sed -n to read less.\n\n")
+
+	b.WriteString("## Useful commands\n")
+	b.WriteString("- View lines 10-40 with numbers: `nl -ba file.go | sed -n '10,40p'`\n")
+	b.WriteString("- Create a file:\n  cat <<'EOF' > file.txt\n  content\n  EOF\n")
+	if runtime.GOOS == "darwin" {
+		b.WriteString("- Edit in place (macOS needs the empty ''): `sed -i '' 's/old/new/g' file.txt`\n")
+	} else {
+		b.WriteString("- Edit in place: `sed -i 's/old/new/g' file.txt`\n")
+	}
+
+	wd, _ := os.Getwd() // the bash tool's default dir (Bash.Dir == "")
+	fmt.Fprintf(&b, "\n<system_information>\n%s %s\nworking directory: %s\n</system_information>\n", runtime.GOOS, runtime.GOARCH, wd)
+
+	return b.String()
+}
+
+// describeCall turns a tool call into one line, like bash({"command":"ls"}).
+func describeCall(c llm.ToolCall) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, c.Input); err != nil {
+		return fmt.Sprintf("%s(%s)", c.Name, c.Input)
+	}
+	return fmt.Sprintf("%s(%s)", c.Name, buf.String())
 }
