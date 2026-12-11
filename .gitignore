@@ -1,0 +1,7 @@
+# Built binaries
+/clicky
+/mini
+
+# Editor
+.vscode/
+.DS_Store
