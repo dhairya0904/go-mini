@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"clicky/internal/llm"
 	"context"
 	"fmt"
 	"os"
@@ -12,7 +13,9 @@ import (
 type userCommand string
 
 const (
-	userCommandReset userCommand = "/r"
+	userCommandReset   userCommand = "/r"
+	userCommandYolo    userCommand = "/y"
+	userCommandConfirm userCommand = "/c"
 )
 
 type line struct {
@@ -22,10 +25,14 @@ type line struct {
 
 type Session struct {
 	agent *Agent
+	auto  bool
+	lines chan line
 }
 
 func NewSession(agent *Agent) *Session {
-	return &Session{agent: agent}
+	session := &Session{agent: agent}
+	agent.Confirm = session.confirm
+	return session
 }
 
 func (s *Session) Start(ctx context.Context) error {
@@ -33,10 +40,11 @@ func (s *Session) Start(ctx context.Context) error {
 	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
 
-	lines := make(chan line)
-	go readLines(lines)
+	s.lines = make(chan line)
+	go readLines(s.lines)
 
 	fmt.Println("Ctrl-C cancels a run, Ctrl-D exits, /r resets the conversation.")
+	fmt.Println("/c asks before running tools (default), /y runs them without asking.")
 
 	for {
 		fmt.Print("> ")
@@ -48,7 +56,7 @@ func (s *Session) Start(ctx context.Context) error {
 		case <-sigs:
 			fmt.Println()
 			continue
-		case l, ok := <-lines:
+		case l, ok := <-s.lines:
 			if !ok {
 				fmt.Println()
 				return nil // Ctrl-D
@@ -66,6 +74,16 @@ func (s *Session) Start(ctx context.Context) error {
 		if message == string(userCommandReset) {
 			s.agent.Reset()
 			fmt.Println("reset the messages")
+			continue
+		}
+		if message == string(userCommandYolo) {
+			s.auto = true
+			fmt.Println("mode: yolo (tools run without asking)")
+			continue
+		}
+		if message == string(userCommandConfirm) {
+			s.auto = false
+			fmt.Println("mode: confirm (asks before running tools)")
 			continue
 		}
 
@@ -88,8 +106,39 @@ func (s *Session) Start(ctx context.Context) error {
 	}
 }
 
-// readLines sends every stdin line to ch. It sends a scanner error as the last
-// item, and closes ch when input ends.
+func (s *Session) confirm(ctx context.Context, calls []llm.ToolCall) Decision {
+	if s.auto {
+		return Decision{OK: true}
+	}
+
+	for _, call := range calls {
+		fmt.Println(describeCall(call))
+	}
+	fmt.Printf("Run %d tool(s)? Enter = yes, /y = yes to all, or type why not: ", len(calls))
+
+	select {
+	case <-ctx.Done():
+		fmt.Println()
+		return Decision{} // Ctrl-C
+	case l, ok := <-s.lines:
+		if !ok || l.err != nil {
+			fmt.Println()
+			return Decision{Cancel: true} // Ctrl-D
+		}
+
+		message := strings.TrimSpace(l.text)
+		if message == "" || message == string(userCommandConfirm) {
+			return Decision{OK: true}
+		}
+		if message == string(userCommandYolo) {
+			s.auto = true
+			return Decision{OK: true}
+		}
+
+		return Decision{Comment: message}
+	}
+}
+
 func readLines(ch chan<- line) {
 	defer close(ch)
 

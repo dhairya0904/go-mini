@@ -1,6 +1,9 @@
 package agent
 
-import "clicky/internal/llm"
+import (
+	"clicky/internal/llm"
+	"context"
+)
 
 type Reason string
 
@@ -15,18 +18,21 @@ const (
 	ReasonModelError Reason = "model_error"
 )
 
+type Decision struct {
+	OK      bool   // run the calls
+	Comment string // why they were rejected; sent to the model
+	Cancel  bool   // stop the whole run (e.g. input ended)
+}
+
 type Agent struct {
 	Model    llm.Model
 	Tools    []llm.Tool
 	MaxSteps int
 	OnStep   func(Snapshot)
 
-	// Trajectory: RunV2 only. If set, the whole run (history + outcome) is
-	// written to this file as JSON after every step.
+	Confirm    func(ctx context.Context, calls []llm.ToolCall) Decision
 	Trajectory string
-
-	// history is the whole conversation, kept across RunV2 calls until Reset.
-	history []llm.Message
+	history    []llm.Message
 }
 
 type Snapshot struct {

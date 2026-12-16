@@ -84,7 +84,10 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		report(Snapshot{Step: step, Task: task, Note: message, Finished: true, Millis: lastMillis})
 		return out
 	}
-	cancelled := func() Outcome { return finish(false, ReasonCancelled, "Stopped.") }
+	cancelled := func() Outcome {
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: "Cancelled by user. All commands were rejected and not executed."})
+		return finish(false, ReasonCancelled, "Stopped.")
+	}
 
 	// ---------- loop ----------
 
@@ -165,6 +168,31 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		// The model's turn goes into history BEFORE the tool results, so
 		// every result follows the call it answers.
 		history = append(history, reply)
+
+		// ---------- ask the user ----------
+		// finish/give_up don't need asking, only real tools.
+
+		var toAsk []llm.ToolCall
+		for _, call := range reply.ToolCalls {
+			if call.Name != finishToolName && call.Name != giveUpToolName {
+				toAsk = append(toAsk, call)
+			}
+		}
+
+		if a.Confirm != nil && len(toAsk) > 0 {
+			decision := a.Confirm(ctx, toAsk)
+			if ctx.Err() != nil || decision.Cancel {
+				return cancelled()
+			}
+			if !decision.OK {
+				// tell the model why, and let it try again
+				for _, call := range reply.ToolCalls {
+					history = append(history, llm.Message{Role: llm.RoleTool, Content: "Rejected by user: " + decision.Comment, ToolCallID: call.ID})
+				}
+
+				continue
+			}
+		}
 
 		// ---------- run the tools ----------
 

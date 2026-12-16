@@ -36,6 +36,7 @@ func main() {
 	//----------session-----------------/
 	session := agent.NewSession(&a)
 	err := session.Start(context.Background())
+
 	fmt.Fprintf(os.Stderr, "trajectory: %s\n", trajectory)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
