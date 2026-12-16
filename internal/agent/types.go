@@ -25,11 +25,8 @@ type Agent struct {
 	// written to this file as JSON after every step.
 	Trajectory string
 
-	step       int
-	lastMillis int64
-	history    []llm.Message
-	badReplies int
-	saveFailed bool
+	// history is the whole conversation, kept across RunV2 calls until Reset.
+	history []llm.Message
 }
 
 type Snapshot struct {
