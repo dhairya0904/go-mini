@@ -13,8 +13,13 @@ import (
 	"time"
 )
 
-// RunV2 is the bash loop: real chat history (mini-swe-agent style), tool
-// errors go back to the model instead of ending the run.
+func (a *Agent) Reset() {
+	a.step = 0
+	a.history = []llm.Message{}
+	a.badReplies = 0
+	a.saveFailed = false
+}
+
 func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 
 	maxSteps := 50
@@ -25,12 +30,13 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 	tools := append(slices.Clone(a.Tools), finishTool{}, giveUpTool{})
 	system := getSystemPrompt()
 
+	a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: task})
 	var (
-		step       int
-		lastMillis int64
-		history    = []llm.Message{{Role: llm.RoleUser, Content: task}}
-		badReplies int // replies in a row with no usable tool call
-		saveFailed bool
+		step       = a.step
+		lastMillis = a.lastMillis
+		history    = a.history
+		badReplies = a.badReplies
+		saveFailed = a.saveFailed
 	)
 
 	// ---------- helpers ----------

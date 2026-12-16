@@ -24,6 +24,12 @@ type Agent struct {
 	// Trajectory: RunV2 only. If set, the whole run (history + outcome) is
 	// written to this file as JSON after every step.
 	Trajectory string
+
+	step       int
+	lastMillis int64
+	history    []llm.Message
+	badReplies int
+	saveFailed bool
 }
 
 type Snapshot struct {
