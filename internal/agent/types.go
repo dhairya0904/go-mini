@@ -18,6 +18,17 @@ const (
 	ReasonModelError Reason = "model_error"
 )
 
+type Kind string
+
+const (
+	KindThinking   Kind = "thinking"    // waiting for the model
+	KindThought    Kind = "thought"     // the model replied; Note is its reasoning (may be empty)
+	KindToolCall   Kind = "tool_call"   // Action is the call about to run
+	KindToolResult Kind = "tool_result" // Note is the tool's output; Millis is how long it ran
+	KindWarn       Kind = "warn"        // something went wrong but the run goes on
+	KindDone       Kind = "done"        // the run ended; Note is the final message
+)
+
 type Decision struct {
 	OK      bool   // run the calls
 	Comment string // why they were rejected; sent to the model
@@ -28,7 +39,7 @@ type Agent struct {
 	Model    llm.Model
 	Tools    []llm.Tool
 	MaxSteps int
-	OnStep   func(Snapshot)
+	Renderer Renderer // shows each step to the user; nil = quiet
 
 	Confirm    func(ctx context.Context, calls []llm.ToolCall) Decision
 	Trajectory string
@@ -43,13 +54,20 @@ type Agent struct {
 	saveFailed bool
 }
 
+// Renderer shows the agent's progress. The agent calls Render for every
+// Snapshot (thinking, a thought, a tool call, its result...); how it looks
+// is up to the implementation (cmd/mini draws a spinner and colors).
+type Renderer interface {
+	Render(Snapshot)
+}
+
 type Snapshot struct {
-	Step     int
-	Task     string
-	Action   string
-	Note     string
-	Finished bool
-	Millis   int64
+	Kind   Kind
+	Step   int
+	Task   string
+	Action string
+	Note   string
+	Millis int64
 }
 
 type Outcome struct {

@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"clicky/internal/llm"
+	"clicky/internal/ui"
 	"context"
 	"fmt"
 	"os"
@@ -43,11 +44,11 @@ func (s *Session) Start(ctx context.Context) error {
 	s.lines = make(chan line)
 	go readLines(s.lines)
 
-	fmt.Println("Ctrl-C cancels a run, Ctrl-D exits, /r resets the conversation.")
-	fmt.Println("/c asks before running tools (default), /y runs them without asking.")
+	fmt.Println(ui.Dim("Ctrl-C cancels a run, Ctrl-D exits, /r resets the conversation."))
+	fmt.Println(ui.Dim("/c asks before running tools (default), /y runs them without asking."))
 
 	for {
-		fmt.Print("> ")
+		fmt.Print(ui.Bold(ui.Cyan("> ")))
 
 		var in line
 		select {
@@ -73,17 +74,17 @@ func (s *Session) Start(ctx context.Context) error {
 		}
 		if message == string(userCommandReset) {
 			s.agent.Reset()
-			fmt.Println("reset the messages")
+			fmt.Println(ui.Dim("reset the messages"))
 			continue
 		}
 		if message == string(userCommandYolo) {
 			s.auto = true
-			fmt.Println("mode: yolo (tools run without asking)")
+			fmt.Println(ui.Yellow("mode: yolo (tools run without asking)"))
 			continue
 		}
 		if message == string(userCommandConfirm) {
 			s.auto = false
-			fmt.Println("mode: confirm (asks before running tools)")
+			fmt.Println(ui.Dim("mode: confirm (asks before running tools)"))
 			continue
 		}
 
@@ -99,9 +100,9 @@ func (s *Session) Start(ctx context.Context) error {
 		}
 
 		if out.OK {
-			fmt.Println(out.Message)
+			fmt.Println(ui.Green("●"), out.Message)
 		} else {
-			fmt.Fprintf(os.Stderr, "failed (%s) after %d steps: %s\n", out.Reason, out.Steps, out.Message)
+			fmt.Fprintln(os.Stderr, ui.Red(fmt.Sprintf("✗ %s after %d steps:", out.Reason, out.Steps)), out.Message)
 		}
 	}
 }
@@ -111,10 +112,8 @@ func (s *Session) confirm(ctx context.Context, calls []llm.ToolCall) Decision {
 		return Decision{OK: true}
 	}
 
-	for _, call := range calls {
-		fmt.Println(describeCall(call))
-	}
-	fmt.Printf("Run %d tool(s)? Enter = yes, /y = yes to all, or type why not: ", len(calls))
+	// The calls themselves were already shown as KindToolCall snapshots.
+	fmt.Print(ui.Yellow(fmt.Sprintf("Run %d tool(s)? ", len(calls))), ui.Dim("Enter or /c = yes (keep asking), /y = yes to all, or type why not: "))
 
 	select {
 	case <-ctx.Done():

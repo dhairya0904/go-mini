@@ -163,3 +163,24 @@ func (b Bash) Execute(ctx context.Context, command string) BashOutput {
 
 	return BashOutput{Output: out, ReturnCode: 0}
 }
+
+func BashDisplay(result string) string {
+	var r struct {
+		Output     string `json:"output"`
+		Head       string `json:"output_head"` // set instead of output when it was too long
+		Exception  string `json:"exception_info"`
+		ReturnCode *int   `json:"returncode"`
+	}
+	if json.Unmarshal([]byte(result), &r) != nil || r.ReturnCode == nil {
+		return result // not bash JSON: show as is
+	}
+
+	if r.Output == "" {
+		r.Output = r.Head + r.Exception
+	}
+	if *r.ReturnCode != 0 {
+		r.Output += fmt.Sprintf("\n(exit %d)", *r.ReturnCode)
+	}
+
+	return r.Output
+}

@@ -67,6 +67,10 @@ func getSystemPrompt() string {
 }
 
 func describeCall(c llm.ToolCall) string {
+	if cmd := stringArg(c.Input, "command"); cmd != "" {
+		return "$ " + cmd // bash: show it the way you'd type it
+	}
+
 	var buf bytes.Buffer
 	if err := json.Compact(&buf, c.Input); err != nil {
 		return fmt.Sprintf("%s(%s)", c.Name, c.Input)

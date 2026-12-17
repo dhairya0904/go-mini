@@ -4,6 +4,8 @@ import (
 	"clicky/internal/agent"
 	"clicky/internal/llm"
 	"clicky/internal/tools"
+	"clicky/internal/ui"
+	"clicky/internal/ui/render"
 	"context"
 	"fmt"
 	"os"
@@ -24,22 +26,16 @@ func main() {
 		Tools:      []llm.Tool{tools.Bash{}},
 		MaxSteps:   100,
 		Trajectory: trajectory,
-		OnStep: func(s agent.Snapshot) {
-			if s.Finished {
-				return
-			}
-
-			fmt.Fprintf(os.Stderr, "step %d: %s  %s (%dms)\n", s.Step, s.Action, s.Note, s.Millis)
-		},
+		Renderer:   render.NewRenderer(),
 	}
 
 	//----------session-----------------/
 	session := agent.NewSession(&a)
 	err := session.Start(context.Background())
 
-	fmt.Fprintf(os.Stderr, "trajectory: %s\n", trajectory)
+	fmt.Fprintln(os.Stderr, ui.Dim("trajectory: "+trajectory))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, ui.Red("error:"), err)
 		os.Exit(1)
 	}
 }

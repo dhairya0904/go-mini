@@ -56,7 +56,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 
 		// ---------- ask the model ----------
 
-		a.report(Snapshot{Step: a.step, Task: a.task, Note: "thinking", Millis: a.lastMillis})
+		a.report(Snapshot{Kind: KindThinking, Step: a.step, Task: a.task, Millis: a.lastMillis})
 
 		start := time.Now()
 		resp, err := a.Model.Chat(ctx, llm.Request{
@@ -81,9 +81,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		reply.Role = llm.RoleAssistant
 		truncated := resp.StopReason == "length"
 
-		if thought := strings.TrimSpace(reply.Content); thought != "" {
-			a.report(Snapshot{Step: a.step, Task: a.task, Note: "thought: " + thought, Millis: a.lastMillis})
-		}
+		a.report(Snapshot{Kind: KindThought, Step: a.step, Task: a.task, Note: strings.TrimSpace(reply.Content), Millis: a.lastMillis})
 
 		// ---------- truncated or bad reply ----------
 
@@ -123,6 +121,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		for _, call := range reply.ToolCalls {
 			if call.Name != finishToolName && call.Name != giveUpToolName {
 				toAsk = append(toAsk, call)
+				a.report(Snapshot{Kind: KindToolCall, Step: a.step, Task: a.task, Action: describeCall(call), Millis: a.lastMillis})
 			}
 		}
 
@@ -165,13 +164,12 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 				return a.finish(false, ReasonGaveUp, reason)
 			}
 
-			action := describeCall(call)
-			a.report(Snapshot{Step: a.step, Task: a.task, Action: action, Note: "running " + action, Millis: a.lastMillis})
-
+			start := time.Now()
 			result := llm.RunTool(ctx, tools, call)
 			if ctx.Err() != nil {
 				return a.cancelled()
 			}
+			a.report(Snapshot{Kind: KindToolResult, Step: a.step, Task: a.task, Action: describeCall(call), Note: result.Content, Millis: time.Since(start).Milliseconds()})
 
 			a.history = append(a.history, result)
 		}
@@ -182,8 +180,8 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 }
 
 func (a *Agent) report(s Snapshot) {
-	if a.OnStep != nil {
-		a.OnStep(s)
+	if a.Renderer != nil {
+		a.Renderer.Render(s)
 	}
 }
 
@@ -201,7 +199,7 @@ func (a *Agent) save(out *Outcome) {
 		Messages: a.history,
 	}); err != nil && !a.saveFailed {
 		a.saveFailed = true
-		a.report(Snapshot{Step: a.step, Task: a.task, Note: "couldn't save trajectory: " + err.Error()})
+		a.report(Snapshot{Kind: KindWarn, Step: a.step, Task: a.task, Note: "couldn't save trajectory: " + err.Error()})
 	}
 }
 
@@ -221,7 +219,7 @@ func (a *Agent) finish(ok bool, reason Reason, message string) Outcome {
 
 	out := Outcome{OK: ok, Reason: reason, Message: message, Steps: a.step}
 	a.save(&out)
-	a.report(Snapshot{Step: a.step, Task: a.task, Note: message, Finished: true, Millis: a.lastMillis})
+	a.report(Snapshot{Kind: KindDone, Step: a.step, Task: a.task, Note: message, Millis: a.lastMillis})
 	return out
 }
 
