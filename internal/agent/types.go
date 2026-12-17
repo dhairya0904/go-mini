@@ -32,7 +32,15 @@ type Agent struct {
 
 	Confirm    func(ctx context.Context, calls []llm.ToolCall) Decision
 	Trajectory string
-	history    []llm.Message
+
+	history []llm.Message // the conversation; carries over between turns until Reset
+
+	// state of the current turn, set at the start of RunV2
+	task       string
+	system     string
+	step       int
+	lastMillis int64
+	saveFailed bool
 }
 
 type Snapshot struct {
