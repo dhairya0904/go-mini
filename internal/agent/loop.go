@@ -13,8 +13,21 @@ import (
 	"time"
 )
 
-// RunV2 is the bash loop: real chat history (mini-swe-agent style), tool
-// errors go back to the model instead of ending the run.
+const maxBadReplies = 3
+
+type trajectory struct {
+	Task     string        `json:"task"`
+	Model    string        `json:"model"`
+	System   string        `json:"system"`
+	Steps    int           `json:"steps"`
+	Outcome  *Outcome      `json:"outcome"`
+	Messages []llm.Message `json:"messages"`
+}
+
+func (a *Agent) Reset() {
+	a.history = nil
+}
+
 func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 
 	maxSteps := 50
@@ -25,11 +38,12 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 	tools := append(slices.Clone(a.Tools), finishTool{}, giveUpTool{})
 	system := getSystemPrompt()
 
+	// history carries over from earlier turns (until Reset); the rest is per turn.
+	history := append(a.history, llm.Message{Role: llm.RoleUser, Content: task})
 	var (
 		step       int
 		lastMillis int64
-		history    = []llm.Message{{Role: llm.RoleUser, Content: task}}
-		badReplies int // replies in a row with no usable tool call
+		badReplies int
 		saveFailed bool
 	)
 
@@ -61,14 +75,19 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 	}
 
 	// Single exit: every return builds the Outcome here, saves it and sends
-	// the final snapshot, so the three always agree.
+	// the final snapshot, so the three always agree. It also keeps the
+	// conversation for the next turn.
 	finish := func(ok bool, reason Reason, message string) Outcome {
+		a.history = history
 		out := Outcome{OK: ok, Reason: reason, Message: message, Steps: step}
 		save(&out)
 		report(Snapshot{Step: step, Task: task, Note: message, Finished: true, Millis: lastMillis})
 		return out
 	}
-	cancelled := func() Outcome { return finish(false, ReasonCancelled, "Stopped.") }
+	cancelled := func() Outcome {
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: "Cancelled by user. All commands were rejected and not executed."})
+		return finish(false, ReasonCancelled, "Stopped.")
+	}
 
 	// ---------- loop ----------
 
@@ -150,6 +169,31 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		// every result follows the call it answers.
 		history = append(history, reply)
 
+		// ---------- ask the user ----------
+		// finish/give_up don't need asking, only real tools.
+
+		var toAsk []llm.ToolCall
+		for _, call := range reply.ToolCalls {
+			if call.Name != finishToolName && call.Name != giveUpToolName {
+				toAsk = append(toAsk, call)
+			}
+		}
+
+		if a.Confirm != nil && len(toAsk) > 0 {
+			decision := a.Confirm(ctx, toAsk)
+			if ctx.Err() != nil || decision.Cancel {
+				return cancelled()
+			}
+			if !decision.OK {
+				// tell the model why, and let it try again
+				for _, call := range reply.ToolCalls {
+					history = append(history, llm.Message{Role: llm.RoleTool, Content: "Rejected by user: " + decision.Comment, ToolCallID: call.ID})
+				}
+
+				continue
+			}
+		}
+
 		// ---------- run the tools ----------
 
 		for _, call := range reply.ToolCalls {
@@ -159,6 +203,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 				if answer == "" {
 					answer = "Done."
 				}
+				history = append(history, llm.Message{Role: llm.RoleAssistant, Content: answer})
 				return finish(true, ReasonNone, answer)
 
 			case giveUpToolName:
@@ -166,6 +211,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 				if reason == "" {
 					reason = "The model gave up without a reason."
 				}
+				history = append(history, llm.Message{Role: llm.RoleAssistant, Content: reason})
 				return finish(false, ReasonGaveUp, reason)
 			}
 
@@ -190,20 +236,6 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 
 	// Safety net: the budget check above should have caught this.
 	return finish(false, ReasonStepBudget, fmt.Sprintf("Stopped after %d steps without finishing.", maxSteps))
-}
-
-// maxBadReplies is mini-swe-agent's max_consecutive_format_errors.
-const maxBadReplies = 3
-
-// trajectory is what RunV2 writes to Agent.Trajectory after every step.
-// Outcome is nil until the run ends.
-type trajectory struct {
-	Task     string        `json:"task"`
-	Model    string        `json:"model"`
-	System   string        `json:"system"`
-	Steps    int           `json:"steps"`
-	Outcome  *Outcome      `json:"outcome"`
-	Messages []llm.Message `json:"messages"`
 }
 
 // saveTrajectory writes to a temp file and renames it, so a crash mid-write
@@ -231,6 +263,12 @@ func getSystemPrompt() string {
 	b.WriteString("3. Check it worked: run it, read the result, fix what's wrong.\n")
 	b.WriteString("4. When the task is done, call `finish` with the answer for the user.\n")
 	b.WriteString("   If it can't be done, call `give_up` and explain why.\n\n")
+
+	b.WriteString("## Asking the user\n")
+	b.WriteString("If you are blocked on a choice only the user can make, stop and ask: call `finish` with your question\n")
+	b.WriteString("as the answer, followed by numbered options, e.g.\n")
+	b.WriteString("  Which files should I delete?\n  1. Only *.tmp\n  2. Everything in build/\n  3. Something else (tell me)\n")
+	b.WriteString("The user's reply comes as the next message. Don't ask about anything you can find out yourself.\n\n")
 
 	b.WriteString("## Every reply\n")
 	b.WriteString("Start with one or two short sentences: what you are about to do and why. Then make your tool call(s).\n")
