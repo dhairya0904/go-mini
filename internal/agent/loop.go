@@ -152,10 +152,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 					answer = "Done."
 				}
 
-				a.history = append(a.history,
-					llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID},
-					llm.Message{Role: llm.RoleAssistant, Content: answer},
-				)
+				a.history = append(a.history, llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID})
 				return a.finish(true, ReasonNone, answer)
 
 			case giveUpToolName:
@@ -164,10 +161,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 					reason = "The model gave up without a reason."
 				}
 
-				a.history = append(a.history,
-					llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID},
-					llm.Message{Role: llm.RoleAssistant, Content: reason},
-				)
+				a.history = append(a.history, llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID})
 				return a.finish(false, ReasonGaveUp, reason)
 			}
 
@@ -212,6 +206,19 @@ func (a *Agent) save(out *Outcome) {
 }
 
 func (a *Agent) finish(ok bool, reason Reason, message string) Outcome {
+	note := "not run: the run ended"
+	if reason == ReasonCancelled {
+		note = "not run: cancelled by user"
+	}
+	a.closeOpenCalls(note)
+
+	switch reason {
+	case ReasonCancelled:
+		a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: "Cancelled by user. All commands were rejected and not executed."})
+	case ReasonNone, ReasonGaveUp: // finish / give_up: the answer is the reply
+		a.history = append(a.history, llm.Message{Role: llm.RoleAssistant, Content: message})
+	}
+
 	out := Outcome{OK: ok, Reason: reason, Message: message, Steps: a.step}
 	a.save(&out)
 	a.report(Snapshot{Step: a.step, Task: a.task, Note: message, Finished: true, Millis: a.lastMillis})
@@ -219,8 +226,25 @@ func (a *Agent) finish(ok bool, reason Reason, message string) Outcome {
 }
 
 func (a *Agent) cancelled() Outcome {
-	a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: "Cancelled by user. All commands were rejected and not executed."})
 	return a.finish(false, ReasonCancelled, "Stopped.")
+}
+
+func (a *Agent) closeOpenCalls(note string) {
+	answered := map[string]bool{}
+	for _, m := range slices.Backward(a.history) {
+		if m.Role == llm.RoleTool {
+			answered[m.ToolCallID] = true
+			continue
+		}
+
+		// First message that isn't a result: the calls (if any) are here.
+		for _, call := range m.ToolCalls {
+			if !answered[call.ID] {
+				a.history = append(a.history, llm.Message{Role: llm.RoleTool, Content: note, ToolCallID: call.ID})
+			}
+		}
+		return
+	}
 }
 
 func saveTrajectory(path string, t trajectory) error {
