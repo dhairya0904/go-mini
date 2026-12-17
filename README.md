@@ -1,48 +1,83 @@
 # go-mini
 
-A tiny coding agent in Go, in the style of [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent).
-It has one tool, `bash`. The model works by running shell commands until it calls `finish` (done) or `give_up` (can't be done).
+A small coding assistant for your terminal. Tell it what you want done, and it gets the work done by running shell commands in the current folder. It asks before running anything, unless you tell it not to.
 
-## How it works
+> **Note:** For now it only works with models served through the OpenAI-compatible API, and it connects to Ollama at `http://localhost:11434`. Other providers (Anthropic, Gemini, etc.) aren't supported yet.
 
+## Requirements
+
+- [Go](https://go.dev/dl/) 1.26 or newer
+- [Ollama](https://ollama.com) running on your machine, with a model pulled:
+
+```sh
+ollama pull qwen4:35b-a3b-nvfp4
 ```
-task ──▶ model ──▶ tool calls ──▶ run bash ──▶ results back into the chat ──┐
-           ▲                                                                │
-           └────────────────────────────────────────────────────────────────┘
-                     repeat until the model calls finish or give_up
+
+## Build
+
+From the project folder:
+
+```sh
+go build -o mini ./cmd/mini
 ```
 
-Each step:
+This creates a `mini` executable in the current folder. To run it from anywhere, move it onto your `PATH`:
 
-1. Send the chat history to the model.
-2. If it called `finish` or `give_up`, stop.
-3. Otherwise run each `bash` call and add the output to the history.
-
-Bad replies (no tool call, or cut off for length) get a short message telling the model what went wrong, and the run stops after 3 in a row.
-
-## Layout
-
+```sh
+sudo mv mini /usr/local/bin/
 ```
-cmd/mini/main.go           entry point
-internal/agent/loop.go     the agent loop and system prompt
-internal/agent/control.go  the finish and give_up tools
-internal/agent/types.go    Agent, Outcome, Snapshot
-internal/llm/              model interface + OpenAI-compatible streaming client
-internal/tools/bash.go     the bash tool (30s timeout, long output cut to head + tail)
+
+Or install it with Go (it goes to `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`):
+
+```sh
+go install ./cmd/mini
 ```
 
 ## Run
 
-Needs Go 1.26+ and [Ollama](https://ollama.com) running locally.
+Go to the folder you want it to work in and start it:
 
 ```sh
-go run ./cmd/mini "how many .go files are in this repo?"
+cd ~/my-project
+mini
 ```
 
-Pick a different model with `MODEL`:
+Then type what you want at the `>` prompt, for example:
+
+```
+> how many .go files are in this project?
+> add a .gitignore for a Go project
+> why does `go test ./...` fail?
+```
+
+The assistant shows each command it wants to run and asks before running it:
+
+- Press **Enter** to run it.
+- Type `/y` to run it and stop asking for the rest of the session.
+- Type anything else to say no. Your words are passed back as the reason, so it can try something different.
+
+When it's done, it prints the answer. If it needs you to pick something, it asks a question with numbered options; just reply at the prompt. It remembers the conversation, so you can keep giving follow-up instructions.
+
+### Commands
+
+| Type     | What it does                                  |
+| -------- | --------------------------------------------- |
+| `/c`     | Ask before running commands (the default)     |
+| `/y`     | Run commands without asking                   |
+| `/r`     | Start a fresh conversation                    |
+| Ctrl-C   | Stop what it's doing right now                |
+| Ctrl-D   | Quit                                          |
+
+### Using a different model
+
+Set `MODEL` to any model you have in Ollama:
 
 ```sh
-MODEL=<ollama-model> go run ./cmd/mini "<task>"
+MODEL=llama3.1 mini
 ```
 
-Each run is saved as JSON to `$TMPDIR/mini-trajectory.json` after every step.
+## Good to know
+
+- Commands run in the folder you started `mini` from, with your user's permissions. Use `/y` only when you trust what you've asked for.
+- Each command can run for up to 30 seconds, so the assistant won't start servers or interactive programs.
+- A log of the latest session is saved to `$TMPDIR/mini-trajectory.json` and its path is printed when you quit. Look there if you want to see exactly what happened.
