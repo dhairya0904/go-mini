@@ -11,7 +11,8 @@ import (
 )
 
 type Renderer struct {
-	spin *ui.Spinner
+	spin      *ui.Spinner
+	streaming bool
 }
 
 func NewRenderer() *Renderer {
@@ -19,6 +20,11 @@ func NewRenderer() *Renderer {
 }
 
 func (r *Renderer) Render(s agent.Snapshot) {
+	if r.streaming && s.Kind != agent.KindStreaming {
+		say()
+		r.streaming = false
+	}
+
 	if s.Kind == agent.KindThinking {
 		r.spin.Start(fmt.Sprintf("step %d thinking", s.Step))
 		return
@@ -34,6 +40,13 @@ func (r *Renderer) Render(s agent.Snapshot) {
 		if s.Note != "" {
 			say(tag, ui.Dim("💭 "+s.Note))
 		}
+	case agent.KindStreaming:
+		if !r.streaming {
+			sayAppend(ui.Dim(fmt.Sprintf("[step %d] ", s.Step)), ui.Dim("💭 "))
+			r.streaming = true
+		}
+
+		sayAppend(ui.Dim(s.Note))
 	case agent.KindToolCall:
 		say(tag, ui.Cyan("▶ "+s.Action))
 	case agent.KindToolResult:
@@ -44,4 +57,5 @@ func (r *Renderer) Render(s agent.Snapshot) {
 	}
 }
 
-func say(a ...any) { fmt.Fprintln(os.Stderr, a...) }
+func say(a ...any)       { fmt.Fprintln(os.Stderr, a...) }
+func sayAppend(a ...any) { fmt.Fprint(os.Stderr, a...) }

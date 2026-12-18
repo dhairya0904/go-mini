@@ -99,9 +99,8 @@ func (s *Session) Start(ctx context.Context) error {
 		default:
 		}
 
-		if out.OK {
-			fmt.Println(ui.Green("●"), out.Message)
-		} else {
+		// A good answer was already streamed; only failures need printing.
+		if !out.OK {
 			fmt.Fprintln(os.Stderr, ui.Red(fmt.Sprintf("✗ %s after %d steps:", out.Reason, out.Steps)), out.Message)
 		}
 	}

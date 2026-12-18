@@ -22,6 +22,7 @@ type Kind string
 
 const (
 	KindThinking   Kind = "thinking"    // waiting for the model
+	KindStreaming  Kind = "streaming"   // text arriving from the model; Note is the raw delta
 	KindThought    Kind = "thought"     // the model replied; Note is its reasoning (may be empty)
 	KindToolCall   Kind = "tool_call"   // Action is the call about to run
 	KindToolResult Kind = "tool_result" // Note is the tool's output; Millis is how long it ran

@@ -64,6 +64,9 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 			Messages:   a.history,
 			Tools:      tools,
 			DecideOnly: true,
+			OnText: func(delta string) {
+				a.report(Snapshot{Kind: KindStreaming, Step: a.step, Task: a.task, Note: delta})
+			},
 		})
 		a.lastMillis = time.Since(start).Milliseconds()
 
@@ -81,9 +84,16 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 		reply.Role = llm.RoleAssistant
 		truncated := resp.StopReason == "length"
 
-		a.report(Snapshot{Kind: KindThought, Step: a.step, Task: a.task, Note: strings.TrimSpace(reply.Content), Millis: a.lastMillis})
+		// ---------- plain-text reply: that's the answer ----------
 
-		// ---------- truncated or bad reply ----------
+		// No tool call but some text: the model answered directly (common in
+		// chat). Take it as the final answer rather than nudging and paying
+		// for another turn. The user already saw it streamed in.
+		if text := strings.TrimSpace(reply.Content); !truncated && len(reply.ToolCalls) == 0 && text != "" {
+			return a.finish(true, ReasonNone, text)
+		}
+
+		// ---------- truncated or empty reply ----------
 
 		if truncated || len(reply.ToolCalls) == 0 {
 			badReplies++
@@ -97,7 +107,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 				nudge = "Your reply was cut off because it was too long. Be more concise: " +
 					"a short reasoning line, then the tool call. Write long files in smaller pieces."
 			} else {
-				nudge = "Your reply had no tool call. Every reply must call a tool: bash to work, " +
+				nudge = "Your reply was empty. Call a tool: bash to work, " +
 					"finish when the task is done, give_up if it can't be done."
 			}
 			a.history = append(a.history, reply, llm.Message{Role: llm.RoleUser, Content: nudge})
@@ -150,6 +160,12 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 				if answer == "" {
 					answer = "Done."
 				}
+
+				if reply.Content != "" {
+					answer = "\n" + answer
+				}
+				a.report(Snapshot{Kind: KindStreaming, Step: a.step, Task: a.task, Note: answer})
+				answer = strings.TrimSpace(answer)
 
 				a.history = append(a.history, llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID})
 				return a.finish(true, ReasonNone, answer)
