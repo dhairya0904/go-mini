@@ -27,7 +27,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, ui.Red("error:"), err)
 		os.Exit(1)
 	}
-	fsTools, err := mcptools.NewFS(context.Background(), []string{dir})
+	// On error GetMCPTools has already stopped whatever it started.
+	mcpTools, mcpStop, err := mcptools.GetMCPTools(context.Background(), dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, ui.Red("error:"), err)
 		os.Exit(1)
@@ -35,7 +36,7 @@ func main() {
 
 	a := agent.Agent{
 		Model:      model,
-		Tools:      append([]llm.Tool{tools.Bash{}}, fsTools...),
+		Tools:      append([]llm.Tool{tools.Bash{}}, mcpTools...),
 		MaxSteps:   100,
 		Trajectory: trajectory,
 		Renderer:   render.NewRenderer(),
@@ -44,6 +45,10 @@ func main() {
 	//----------session-----------------/
 	session := agent.NewSession(&a)
 	err = session.Start(context.Background())
+
+	if stopErr := mcpStop(); stopErr != nil {
+		fmt.Fprintln(os.Stderr, ui.Red("mcp stop:"), stopErr)
+	}
 
 	fmt.Fprintln(os.Stderr, ui.Dim("trajectory: "+trajectory))
 	if err != nil {

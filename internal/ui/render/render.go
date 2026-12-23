@@ -47,6 +47,9 @@ func (r *Renderer) Render(s agent.Snapshot) {
 		}
 
 		sayAppend(ui.Dim(s.Note))
+	case agent.KindAnswer:
+		say()
+		say(ui.Bold(s.Note))
 	case agent.KindToolCall:
 		say(tag, ui.Cyan("▶ "+s.Action))
 	case agent.KindToolResult:

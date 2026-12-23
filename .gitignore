@@ -1,6 +1,7 @@
 # Built binaries
 /clicky
 /mini
+/docs
 
 # Editor
 .vscode/

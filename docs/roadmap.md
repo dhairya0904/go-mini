@@ -15,5 +15,6 @@ Do these in order. Each one builds on the one before.
 | Fix | Plan | What it gives mini |
 |---|---|---|
 | Show the model's text live | [streaming-text-plan.md](streaming-text-plan.md) | Text appears as it's generated instead of after a long spinner |
+| Browser tools | [browser-plan.md](browser-plan.md) | Open pages, click, type, via Playwright MCP |
 
 After that: llama2.c in Go, and the other projects in [next-projects.md](next-projects.md).

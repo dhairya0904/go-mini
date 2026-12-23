@@ -63,7 +63,7 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 			System:     a.system,
 			Messages:   a.history,
 			Tools:      tools,
-			DecideOnly: true,
+			DecideOnly: false,
 			OnText: func(delta string) {
 				a.report(Snapshot{Kind: KindStreaming, Step: a.step, Task: a.task, Note: delta})
 			},
@@ -161,11 +161,8 @@ func (a *Agent) RunV2(ctx context.Context, task string) Outcome {
 					answer = "Done."
 				}
 
-				if reply.Content != "" {
-					answer = "\n" + answer
-				}
-				a.report(Snapshot{Kind: KindStreaming, Step: a.step, Task: a.task, Note: answer})
 				answer = strings.TrimSpace(answer)
+				a.report(Snapshot{Kind: KindAnswer, Step: a.step, Task: a.task, Note: answer})
 
 				a.history = append(a.history, llm.Message{Role: llm.RoleTool, Content: "ok", ToolCallID: call.ID})
 				return a.finish(true, ReasonNone, answer)

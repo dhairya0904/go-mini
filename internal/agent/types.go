@@ -26,6 +26,7 @@ const (
 	KindThought    Kind = "thought"     // the model replied; Note is its reasoning (may be empty)
 	KindToolCall   Kind = "tool_call"   // Action is the call about to run
 	KindToolResult Kind = "tool_result" // Note is the tool's output; Millis is how long it ran
+	KindAnswer     Kind = "answer"      // the finish tool's answer; Note is the text
 	KindWarn       Kind = "warn"        // something went wrong but the run goes on
 	KindDone       Kind = "done"        // the run ended; Note is the final message
 )
